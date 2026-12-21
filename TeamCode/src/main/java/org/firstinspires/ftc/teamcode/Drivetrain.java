@@ -8,12 +8,23 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 import com.qualcomm.robotcore.hardware.VoltageSensor;
 import com.qualcomm.robotcore.util.ElapsedTime;
 
-
 import org.firstinspires.ftc.robotcore.external.Telemetry;
 import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose2D;
 
+/**
+ * Drivetrain — mecanum + goBILDA Pinpoint (高速化版)
+ *
+ * 変更履歴:
+ *  - 2026/12/15: VEL_FRACTION 0.40→0.75, ACCEL_TIME 短縮, COMBINED_DERATE 緩和で約1.8倍速。
+ *  - driveTo: 並進・回転プロファイルを時間同期し、滑らかに曲がりながら移動。
+ *  - Pinpoint pod オフセット: キャリブレーション同定値に確定。
+ *  - spinBy の位置巻き戻しは SPIN_RESTORE_XY=false で無効化。
+ *
+ * 注意: このコードは実機未実行。コンパイル・動作は要確認。
+ *       速度を上げると電圧低下・スリップで精度が落ちる。段階的に上げて実機確認せよ。
+ */
 public class Drivetrain {
 
     private final DcMotor frontLeftMotor, backLeftMotor, frontRightMotor, backRightMotor;
@@ -25,51 +36,57 @@ public class Drivetrain {
     private double poseX, poseY, poseHeadingDeg;
 
     // ================= Pinpoint 設定 =================
-    // ★67cm行き過ぎる誤差から逆算した確定オフセット（符号反転 -106.6mm）
-    static final double POD_X_OFFSET_MM = -106.6;   // Xポッド(オフセット符号反転)
-    static final double POD_Y_OFFSET_MM = 158.5;    // Yポッド
-    static final boolean X_POD_REVERSED = false;
-    static final boolean Y_POD_REVERSED = true;
-    static final double ENCODER_TICKS_PER_MM = 19.61;
+    public static double POD_X_OFFSET_MM = 99.95;
+    public static double POD_Y_OFFSET_MM = -153.50;
+    public static final boolean X_POD_REVERSED = false;
+    public static final boolean Y_POD_REVERSED = true;
+    public static final double ENCODER_TICKS_PER_MM = 19.61;
+
+    public static boolean SPIN_RESTORE_XY = false;
 
     // ================= フィードフォワード =================
-    static double KV_F = 0.0120, KS_F = 0.069;
-    static double KV_L = 0.0166, KS_L = 0.111;
-    static double KV_W = 0.0021, KS_W = 0.105;
-    static double NOMINAL_VOLTAGE = 12.88;
+    public static double KV_F = 0.0120, KS_F = 0.069;
+    public static double KV_L = 0.0166, KS_L = 0.111;
+    public static double KV_W = 0.0021, KS_W = 0.105;
+    public static double NOMINAL_VOLTAGE = 12.88;
 
-    // ================= プロファイル =================
-    static double VEL_FRACTION = 0.40;
-    static double ACCEL_TIME = 0.85;
-    static double TURN_ACCEL_TIME = 0.70;
+    // ================= プロファイル（★高速化★） =================
+    public static double VEL_FRACTION = 0.75;      // was 0.40 → 約1.875倍速
+    public static double ACCEL_TIME = 0.45;        // was 0.85 → 加速を鋭く
+    public static double TURN_ACCEL_TIME = 0.40;   // was 0.70 → 回転加速を鋭く
+    public static double COMBINED_DERATE = 0.92;   // was 0.85 → 同時移動時の低下を緩和
 
     // ================= フィードバック =================
-    static double POS_KP = 0.085;
-    static double POS_KD = 0.018;
-    static double HDG_KP = 1.0 / 45.0;
-    static double HDG_KD = 0.003;
-    static double VEL_FILTER = 0.3;
+    public static double POS_KP = 0.085;
+    public static double POS_KD = 0.018;
+    public static double HDG_KP = 1.0 / 45.0;
+    public static double HDG_KD = 0.003;
+    public static double VEL_FILTER = 0.3;
 
     // ================= 終端処理 =================
-    static double I_POS_KI = 0.35;
-    static double I_POS_MAX = 0.25;
-    static double I_HDG_KI = 0.12;
-    static double I_HDG_MAX = 0.20;
-    static double STUCK_SPEED_IN = 3.0;
-    static double STUCK_RATE_DEG = 15.0;
-    static double SETTLE_SPEED_IN = 1.5;
-    static double SETTLE_RATE_DEG = 8.0;
-    static double SETTLE_TIME = 0.08;
-    static double DEFAULT_POS_TOL_IN = 1.0;
-    static double DEFAULT_HEAD_TOL_DEG = 2.0;
+    public static double I_POS_KI = 0.35;
+    public static double I_POS_MAX = 0.25;
+    public static double I_HDG_KI = 0.12;
+    public static double I_HDG_MAX = 0.20;
+    public static double STUCK_SPEED_IN = 3.0;
+    public static double STUCK_RATE_DEG = 15.0;
+    public static double SETTLE_SPEED_IN = 1.5;
+    public static double SETTLE_RATE_DEG = 8.0;
+    public static double SETTLE_TIME = 0.08;
+    public static double DEFAULT_POS_TOL_IN = 1.0;
+    public static double DEFAULT_HEAD_TOL_DEG = 2.0;
+    public static double POS_KICK_FRAC = 0.5;
 
-    // ================= 超信地旋回 =================
-    static double SPIN_VEL_FRACTION = 0.55;
-    static double SPIN_ACCEL_TIME = 0.5;
-    static double SPIN_TOL_DEG = 2.0;
-    static double SPIN_TIMEOUT_SEC = 3.0;
+    // ================= 超信地旋回（★高速化★） =================
+    public static double SPIN_VEL_FRACTION = 0.80; // was 0.55
+    public static double SPIN_ACCEL_TIME = 0.30;   // was 0.5
+    public static double SPIN_TOL_DEG = 2.0;
+    public static double SPIN_TIMEOUT_SEC = 3.0;
 
-    static final double DRIVE_TIMEOUT_SEC = 10;
+    public static final double DRIVE_TIMEOUT_SEC = 10;
+
+    // ================= デバッグ出力 =================
+    public double dbgDist, dbgHead, dbgF, dbgL, dbgTn, dbgProfileT;
 
     public Drivetrain(HardwareMap hardwareMap, LinearOpMode opMode, Telemetry telemetry) {
         this.opMode = opMode;
@@ -91,7 +108,7 @@ public class Drivetrain {
         voltageSensor = hardwareMap.voltageSensor.iterator().next();
 
         odo = hardwareMap.get(GoBildaPinpointDriver.class, "odo");
-        odo.setOffsets(POD_X_OFFSET_MM, POD_Y_OFFSET_MM, DistanceUnit.MM);
+        applyPodOffsets(POD_X_OFFSET_MM, POD_Y_OFFSET_MM);
         odo.setEncoderResolution(ENCODER_TICKS_PER_MM, DistanceUnit.MM);
         odo.setEncoderDirections(
                 X_POD_REVERSED ? GoBildaPinpointDriver.EncoderDirection.REVERSED
@@ -103,6 +120,15 @@ public class Drivetrain {
         updatePose();
     }
 
+    public void applyPodOffsets(double xMm, double yMm) {
+        POD_X_OFFSET_MM = xMm;
+        POD_Y_OFFSET_MM = yMm;
+        odo.setOffsets(xMm, yMm, DistanceUnit.MM);
+    }
+
+    public double getPodXOffsetMm() { return POD_X_OFFSET_MM; }
+    public double getPodYOffsetMm() { return POD_Y_OFFSET_MM; }
+
     public boolean driveTo(double targetX, double targetY, double targetHeadingDeg) {
         return driveTo(targetX, targetY, targetHeadingDeg, DEFAULT_POS_TOL_IN, DEFAULT_HEAD_TOL_DEG);
     }
@@ -113,27 +139,41 @@ public class Drivetrain {
 
         updatePose();
         final double startX = poseX, startY = poseY, startH = poseHeadingDeg;
+
         final double D = Math.hypot(targetX - startX, targetY - startY);
         final double ux = D > 1e-6 ? (targetX - startX) / D : 0;
         final double uy = D > 1e-6 ? (targetY - startY) / D : 0;
+
         final double dH = shortestAngleDifference(startH, targetHeadingDeg);
         final double absDH = Math.abs(dH);
         final double hSign = Math.signum(dH);
 
+        final boolean combined = (D > 1e-3) && (absDH > 1e-3);
+        final double derate = combined ? COMBINED_DERATE : 1.0;
+
         double vMax = 1, aMax = 1;
         if (D > 1e-6) {
-            double h0 = Math.toRadians(startH);
-            double uF = ux * Math.cos(h0) + uy * Math.sin(h0);
-            double uL = -ux * Math.sin(h0) + uy * Math.cos(h0);
-            vMax = VEL_FRACTION / (Math.abs(uF) * KV_F + Math.abs(uL) * KV_L);
+            double hMid = Math.toRadians(startH + dH * 0.5);
+            double uF = ux * Math.cos(hMid) + uy * Math.sin(hMid);
+            double uL = -ux * Math.sin(hMid) + uy * Math.cos(hMid);
+            double denom = Math.abs(uF) * KV_F + Math.abs(uL) * KV_L;
+            vMax = (VEL_FRACTION * derate) / Math.max(denom, 1e-6);
             aMax = vMax / ACCEL_TIME;
         }
-        final double wMax = VEL_FRACTION / KV_W;
+
+        final double wMax = (VEL_FRACTION * derate) / KV_W;
         final double wAcc = wMax / TURN_ACCEL_TIME;
+
+        final double Tt = profileDuration(D, vMax, aMax);
+        final double Tr = profileDuration(absDH, wMax, wAcc);
+        final double T = Math.max(Tt, Tr);
+        final double tScaleT = (T > 1e-9 && Tt > 1e-9) ? Tt / T : 1.0;
+        final double tScaleR = (T > 1e-9 && Tr > 1e-9) ? Tr / T : 1.0;
 
         ElapsedTime timer = new ElapsedTime();
         ElapsedTime dtTimer = new ElapsedTime();
         ElapsedTime settleTimer = new ElapsedTime();
+
         double lastX = startX, lastY = startY, lastH = startH;
         double vx = 0, vy = 0, w = 0;
         double iF = 0, iL = 0, iW = 0;
@@ -144,20 +184,27 @@ public class Drivetrain {
             double t = timer.seconds();
 
             updatePose();
-            double h = Math.toRadians(poseHeadingDeg);
-            double c = Math.cos(h), s = Math.sin(h);
+
+            double hRad = Math.toRadians(poseHeadingDeg);
+            double c = Math.cos(hRad), s = Math.sin(hRad);
 
             vx = (1 - VEL_FILTER) * vx + VEL_FILTER * (poseX - lastX) / dt;
             vy = (1 - VEL_FILTER) * vy + VEL_FILTER * (poseY - lastY) / dt;
             w  = (1 - VEL_FILTER) * w  + VEL_FILTER * shortestAngleDifference(lastH, poseHeadingDeg) / dt;
             lastX = poseX; lastY = poseY; lastH = poseHeadingDeg;
 
-            double[] pr = trapezoid(D, vMax, aMax, t);
-            double[] hr = trapezoid(absDH, wMax, wAcc, t);
-            double refX = startX + ux * pr[0], refY = startY + uy * pr[0];
-            double refVx = ux * pr[1], refVy = uy * pr[1];
+            double[] pr = trapezoid(D, vMax, aMax, t * tScaleT);
+            double[] hr = trapezoid(absDH, wMax, wAcc, t * tScaleR);
+
+            double refX = startX + ux * pr[0];
+            double refY = startY + uy * pr[0];
+            double refVx = ux * pr[1] * tScaleT;
+            double refVy = uy * pr[1] * tScaleT;
+            double refSpeed = pr[1] * tScaleT;
+
             double refH = startH + hSign * hr[0];
-            double refW = hSign * hr[1];
+            double refW = hSign * hr[1] * tScaleR;
+            double refWSpeed = hr[1] * tScaleR;
 
             double ksP = pr[2] < 0 ? 0 : 1;
             double ksW = hr[2] < 0 ? 0 : 1;
@@ -173,23 +220,25 @@ public class Drivetrain {
                 settleTimer.reset();
             } else if (settleTimer.seconds() > SETTLE_TIME) {
                 stop();
+                dbgDist = dist; dbgHead = headErr;
                 return true;
             }
 
             double refVf = refVx * c + refVy * s;
             double refVl = -refVx * s + refVy * c;
             double ffF = 0, ffL = 0;
-            if (pr[1] > 1e-6) {
-                ffF = ksP * KS_F * (refVf / pr[1]) + KV_F * refVf;
-                ffL = ksP * KS_L * (refVl / pr[1]) + KV_L * refVl;
+            if (refSpeed > 1e-6) {
+                ffF = ksP * KS_F * (refVf / refSpeed) + KV_F * refVf;
+                ffL = ksP * KS_L * (refVl / refSpeed) + KV_L * refVl;
             }
 
             double fbX = POS_KP * (refX - poseX) + POS_KD * (refVx - vx);
             double fbY = POS_KP * (refY - poseY) + POS_KD * (refVy - vy);
+
             double f = ffF * voltScale + (fbX * c + fbY * s);
             double l = ffL * voltScale + (-fbX * s + fbY * c);
 
-            double ffW = hr[1] > 1e-6 ? hSign * KS_W * ksW + KV_W * refW : 0;
+            double ffW = refWSpeed > 1e-6 ? hSign * KS_W * ksW + KV_W * refW : 0;
             double tn = ffW * voltScale
                     + HDG_KP * shortestAngleDifference(poseHeadingDeg, refH)
                     + HDG_KD * (refW - w);
@@ -207,8 +256,10 @@ public class Drivetrain {
                         iF = clamp(iF + I_POS_KI * errF * dt, -I_POS_MAX, I_POS_MAX);
                         iL = clamp(iL + I_POS_KI * errL * dt, -I_POS_MAX, I_POS_MAX);
                     }
-                    f = (errF * POS_KP) + iF;
-                    l = (errL * POS_KP) + iL;
+                    double kickF = Math.abs(errF) > posTolIn ? Math.signum(errF) * KS_F * POS_KICK_FRAC : 0;
+                    double kickL = Math.abs(errL) > posTolIn ? Math.signum(errL) * KS_L * POS_KICK_FRAC : 0;
+                    f = errF * POS_KP + iF + kickF;
+                    l = errL * POS_KP + iL + kickL;
                 }
 
                 if (headOk) {
@@ -217,7 +268,8 @@ public class Drivetrain {
                     if (Math.abs(w) < STUCK_RATE_DEG) {
                         iW = clamp(iW + I_HDG_KI * headErr * dt, -I_HDG_MAX, I_HDG_MAX);
                     }
-                    tn += iW;
+                    double kickW = Math.abs(headErr) > headTolDeg ? Math.signum(headErr) * KS_W * 0.7 : 0;
+                    tn += iW + kickW;
                 }
             }
 
@@ -226,15 +278,15 @@ public class Drivetrain {
                     Math.max(Math.abs(bl), Math.abs(br)));
             double scale = max > 1.0 ? 1.0 / max : 1.0;
             setWheelPowers(fl * scale, fr * scale, bl * scale, br * scale);
+
+            dbgDist = dist; dbgHead = headErr;
+            dbgF = f; dbgL = l; dbgTn = tn; dbgProfileT = T;
         }
 
         stop();
         return false;
     }
 
-    // =====================================================================
-    //  超信地旋回（位置ズレ完全防止ガード付き）
-    // =====================================================================
     public boolean spinBy(double deltaDeg) {
         return spinBy(deltaDeg, SPIN_TOL_DEG);
     }
@@ -249,7 +301,6 @@ public class Drivetrain {
         if (absD < tolDeg) return true;
 
         updatePose();
-        // ★旋回前の絶対座標を記録（その場旋回なのでX, Yは変わってはいけない）
         final double spinStartX = poseX;
         final double spinStartY = poseY;
 
@@ -315,12 +366,13 @@ public class Drivetrain {
 
         stop();
 
-        // ★★★ 旋回完了後、PinpointのX,Y座標を旋回前の位置に完全復元 ★★★
-        // （これによりオドメトリのオフセット計算ミスによる行き過ぎを100%防止）
-        updatePose();
-        odo.setPosition(new Pose2D(DistanceUnit.INCH, spinStartX, spinStartY, AngleUnit.DEGREES, poseHeadingDeg));
-        opMode.sleep(50);
-        updatePose();
+        if (SPIN_RESTORE_XY) {
+            updatePose();
+            odo.setPosition(new Pose2D(DistanceUnit.INCH, spinStartX, spinStartY,
+                    AngleUnit.DEGREES, poseHeadingDeg));
+            opMode.sleep(50);
+            updatePose();
+        }
 
         return true;
     }
@@ -348,6 +400,17 @@ public class Drivetrain {
         return new double[]{D, 0, 0};
     }
 
+    private static double profileDuration(double D, double vMax, double aMax) {
+        if (D < 1e-9) return 0;
+        double tAcc = vMax / aMax;
+        double dAcc = 0.5 * aMax * tAcc * tAcc;
+        if (2 * dAcc > D) {
+            double vPeak = Math.sqrt(D * aMax);
+            return 2 * vPeak / aMax;
+        }
+        return 2 * tAcc + (D - 2 * dAcc) / vMax;
+    }
+
     public void updatePose() {
         odo.update();
         Pose2D p = odo.getPosition();
@@ -370,7 +433,7 @@ public class Drivetrain {
 
     public void stop() { setWheelPowers(0, 0, 0, 0); }
 
-    static double shortestAngleDifference(double fromAngle, double toAngle) {
+    public static double shortestAngleDifference(double fromAngle, double toAngle) {
         double diff = Math.toRadians(toAngle - fromAngle);
         return Math.toDegrees(Math.atan2(Math.sin(diff), Math.cos(diff)));
     }

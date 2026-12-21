@@ -17,9 +17,7 @@ public class MainAutonomous extends LinearOpMode {
         waitForStart();
         if (isStopRequested()) return;
         ElapsedTime total = new ElapsedTime();
-        drive.driveTo(30,0,0);
-        drive.spinTo(180);
-        drive.driveTo(0,0,180);
+
 
         double used = total.seconds();
 
