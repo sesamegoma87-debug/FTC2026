@@ -37,7 +37,7 @@ public class Drivetrain {
 
     // ================= Pinpoint 設定 =================
     public static double POD_X_OFFSET_MM = 99.95;
-    public static double POD_Y_OFFSET_MM = -153.50;
+    public static double POD_Y_OFFSET_MM = -150.50;
     public static final boolean X_POD_REVERSED = false;
     public static final boolean Y_POD_REVERSED = true;
     public static final double ENCODER_TICKS_PER_MM = 19.61;
