@@ -14,7 +14,7 @@ public class Squeezer {
 
         // 左右は向かい合って付くので、片方を反転して「ボールを押し込む向き」にそろえる。
         // 逆に回ったら、REVERSE をつける側を入れ替える(または両方反転/両方なし)。
-        right.setDirection(DcMotorSimple.Direction.REVERSE);
+        left.setDirection(DcMotorSimple.Direction.REVERSE);
     }
 
     /** 100%で回し続ける(stop() を呼ぶまで止まらない) */

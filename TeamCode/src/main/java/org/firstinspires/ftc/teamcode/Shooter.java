@@ -5,7 +5,7 @@ import com.qualcomm.robotcore.hardware.HardwareMap;
 
 /** PID制御付きシューター（goBILDA 5203-6000RPM用 / 300〜1500RPM制限） */
 public class Shooter {
-    private static final double PPR = 145.1; // 既存コードから踏襲
+    private static final double PPR = 28.0; // goBILDA 5203-2402-0001（6000 RPM、1:1）のエンコーダー
 
     private final DcMotorEx motor;
     private double targetRpm = -1.0; // -1 = 手動モード、0以上 = PIDモード
@@ -15,15 +15,16 @@ public class Shooter {
     private static final double MIN_RPM = 300.0;
     private static final double MAX_RPM = 1500.0;
 
-    // PIDパラメータ
-    private static final double KP = 0.0015;
-    private static final double KI = 0.0005;
-    private static final double KD = 0.0001;
-    private static final double I_CLAMP = 0.2;
+    // 出力 = フィードフォワード + P + I
+    private static final double FREE_RPM = 6000.0;       // 5203-2402-0001 の無負荷回転数（12V）
+    private static final double KF = 1.0 / FREE_RPM;     // 目標を保つのに要る出力の見積もり
+    private static final double KP = 0.0010;
+    private static final double KI = 0.0010;
+    private static final double I_MAX_POWER = 0.2;       // Iが足し引きできる出力の上限
+    private static final double I_ZONE_RPM = 200.0;      // 目標に近いときだけIをためる
     private static final double MAX_POWER = 1.0;
 
-    private double integral = 0.0;
-    private double lastError = 0.0;
+    private double integral = 0.0;     // 出力の単位（0〜1）
     private double lastTime = 0.0;
 
     public Shooter(HardwareMap hw) {
@@ -67,21 +68,15 @@ public class Shooter {
             double error = targetRpm - currentRpm;
 
             if (targetRpm > 0) {
-                double pTerm = KP * error;
-                integral += error * dt;
-                integral = clamp(integral, -I_CLAMP, I_CLAMP);
-                double iTerm = KI * integral;
-                double derivative = (error - lastError) / dt;
-                double dTerm = KD * derivative;
-
-                double power = pTerm + iTerm + dTerm;
-                power = clamp(power, -MAX_POWER, MAX_POWER);
-                motor.setPower(power);
+                if (Math.abs(error) < I_ZONE_RPM) {
+                    integral = clamp(integral + KI * error * dt, -I_MAX_POWER, I_MAX_POWER);
+                }
+                double power = KF * targetRpm + KP * error + integral;
+                motor.setPower(clamp(power, 0.0, MAX_POWER)); // 逆転はさせない
             } else {
                 motor.setPower(0);
                 integral = 0;
             }
-            lastError = error;
         }
     }
 

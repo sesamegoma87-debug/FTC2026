@@ -11,14 +11,15 @@ import com.qualcomm.robotcore.hardware.Servo;
 import org.firstinspires.ftc.robotcore.external.navigation.Pose3D;
 
 /**
- * 発射・照準サブシステム（呼ばれる側）。OpMode / Drivetrain を知らない。
- * pose は「スタート原点の相対 mm / rad」で受け取る（フィールドオフセットは setStart だけ）。
- * tick() は単一スレッドから呼ぶこと（Auto ではティッカースレッド）。
+ * 発射・照準サブシステム（呼ばれる側）。
+ * turretEnabled=false の間タレットは保持（power 0）・照準計算もしない。
+ * squeeze は shoot_motor の回転と連動。
  */
 public final class HiveShotSystem {
 
-    public static final double RPM_TOL = 50.0;      // ★ ±50
-    public static final int TURRET_POWER_SIGN = +1; // 実機確認済み
+    public static final double RPM_TOL   = 50.0;    // ±50
+    public static final double SPIN_BOOST = 150.0;  // 上昇中ブースト
+    public static final int TURRET_POWER_SIGN = +1;
     public static final double SUPPORT_POS = 0.8;
 
     private final DcMotorEx turret;
@@ -26,10 +27,12 @@ public final class HiveShotSystem {
     private final DcMotor intake;
     private final Servo support;
     private final Shooter shooter;
+    private final Squeezer squeezer;
     private final LimelightTurretController ctrl;
 
-    private volatile double spinRpm = 0.0;   // 0=停止
+    private volatile double spinRpm = 0.0;
     private volatile boolean firing = false;
+    private volatile boolean turretEnabled = false;   // ★ 既定OFF
 
     private int totalTags = 0, acceptedTags = 0, firstId = -1;
     private boolean red = true;
@@ -58,6 +61,7 @@ public final class HiveShotSystem {
         support.setPosition(SUPPORT_POS);
 
         shooter = new Shooter(hw);
+        squeezer = new Squeezer(hw);
         ctrl = new LimelightTurretController();
     }
 
@@ -68,40 +72,61 @@ public final class HiveShotSystem {
     public void setRpm(double rpm) { spinRpm = rpm; }
     public void setFiring(boolean on) { firing = on; }
 
-    /** 1フレーム更新。pose はスタート原点相対 mm / rad。 */
+    /** ★ タレット起動/停止。ON切替時にctrl.reset()でジャンプ無しで開始 */
+    public void setTurretEnabled(boolean on) {
+        if (on && !turretEnabled) ctrl.reset();
+        turretEnabled = on;
+    }
+    public boolean isTurretEnabled() { return turretEnabled; }
+
+    /** 1フレーム更新。poseはスタート原点相対 mm / rad */
     public void tick(double xMm, double yMm, double hRad, double dt) {
-        ctrl.setPose(xMm, yMm, hRad);
-        ctrl.beginFrame();
-        LLResult r = limelight.getLatestResult();
-        double age = 1e9;
-        totalTags = 0; acceptedTags = 0; firstId = -1;
-        if (r != null && r.isValid()) {
-            age = r.getStaleness() / 1000.0;
-            for (LLResultTypes.FiducialResult f : r.getFiducialResults()) {
-                Pose3D p = f.getTargetPoseRobotSpace();
-                if (p != null) {
-                    int id = f.getFiducialId();
-                    totalTags++;
-                    if (firstId < 0) firstId = id;
-                    boolean mine = red ? (id >= 30 && id <= 37) : (id >= 38 && id <= 45);
-                    if (mine) acceptedTags++;
-                    ctrl.addTag(id, p.getPosition().x, p.getPosition().y, p.getPosition().z);
-                }
-            }
+        // ---- Shooter + Squeeze（常時・連動） ----
+        if (spinRpm > 0.0) {
+            shooter.setTargetRpm(spinRpm);
+            shooter.update();                         // 立上げも維持も Shooter の制御（HiveTeleOp と同じ）
+        } else {
+            shooter.setTargetRpm(0.0);
+            shooter.update();
         }
-        ctrl.endFrame(age);
 
-        double angle = LimelightTurretController.ticksToRad(turret.getCurrentPosition());
-        double power = ctrl.update(angle, dt);
-        turret.setPower(TURRET_POWER_SIGN * power);
-
-        shooter.setTargetRpm(spinRpm);
-        shooter.update();
+        if (firing) squeezer.start(); else squeezer.stop();
         intake.setPower(firing ? 1.0 : 0.0);
         support.setPosition(SUPPORT_POS);
+
+        // ---- Turret（有効時のみ） ----
+        if (turretEnabled) {
+            ctrl.setPose(xMm, yMm, hRad);
+            ctrl.beginFrame();
+            LLResult r = limelight.getLatestResult();
+            double age = 1e9;
+            totalTags = 0; acceptedTags = 0; firstId = -1;
+            if (r != null && r.isValid()) {
+                age = r.getStaleness() / 1000.0;
+                for (LLResultTypes.FiducialResult f : r.getFiducialResults()) {
+                    Pose3D p = f.getTargetPoseRobotSpace();
+                    if (p != null) {
+                        int id = f.getFiducialId();
+                        totalTags++;
+                        if (firstId < 0) firstId = id;
+                        boolean mine = red ? (id >= 30 && id <= 37) : (id >= 38 && id <= 45);
+                        if (mine) acceptedTags++;
+                        ctrl.addTag(id, p.getPosition().x, p.getPosition().y, p.getPosition().z);
+                    }
+                }
+            }
+            ctrl.endFrame(age);
+
+            double angle = LimelightTurretController.ticksToRad(turret.getCurrentPosition());
+            double power = ctrl.update(angle, dt);
+            turret.setPower(TURRET_POWER_SIGN * power);
+        } else {
+            turret.setPower(0.0);   // ★ 保持（壁衝突防止）
+            totalTags = 0; acceptedTags = 0; firstId = -1;
+        }
     }
 
-    public boolean isAimed()  { return ctrl.isReady(); }
+    public boolean isAimed()  { return turretEnabled && ctrl.isReady(); }
     public boolean isSpun()   { return spinRpm > 0 && Math.abs(shooter.getCurrentRpm() - spinRpm) < RPM_TOL; }
     public boolean isLocked() { return ctrl.isLocked(); }
     public double getRpm()        { return shooter.getCurrentRpm(); }
@@ -118,6 +143,7 @@ public final class HiveShotSystem {
     public void stop() {
         turret.setPower(0);
         shooter.setPower(0);
+        squeezer.stop();
         intake.setPower(0);
         limelight.stop();
     }

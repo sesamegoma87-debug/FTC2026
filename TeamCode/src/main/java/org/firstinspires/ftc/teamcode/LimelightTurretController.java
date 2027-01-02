@@ -12,7 +12,7 @@ public final class LimelightTurretController {
     public static final double INIT_RAD = Math.toRadians(-90.0);  // ★ 右90スタート
 
     // ================= 可動範囲（CCW+換算） =================
-    public static final double MIN_RAD = Math.toRadians(-480.0);  // ★ 右450限界
+    public static final double MIN_RAD = Math.toRadians(-450.0);  // ★ 右450限界
     public static final double MAX_RAD = Math.toRadians(40.0);    // ★ 左20限界
     public static final double EDGE_DEAD_RAD = Math.toRadians(1.5);
     public static final double EDGE_HYST_RAD = Math.toRadians(10.0);

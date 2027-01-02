@@ -137,8 +137,8 @@ public class Drivetrain {
                            double posTolIn, double headTolDeg) {
         final double voltScale = clamp(NOMINAL_VOLTAGE / Math.max(getVoltage(), 1.0), 0.8, 1.4);
 
-        updatePose();
-        final double startX = poseX, startY = poseY, startH = poseHeadingDeg;
+        final double[] start = readPose();
+        final double startX = start[0], startY = start[1], startH = start[2];
 
         final double D = Math.hypot(targetX - startX, targetY - startY);
         final double ux = D > 1e-6 ? (targetX - startX) / D : 0;
@@ -183,7 +183,8 @@ public class Drivetrain {
             dtTimer.reset();
             double t = timer.seconds();
 
-            updatePose();
+            final double[] pose = readPose();
+            final double poseX = pose[0], poseY = pose[1], poseHeadingDeg = pose[2];
 
             double hRad = Math.toRadians(poseHeadingDeg);
             double c = Math.cos(hRad), s = Math.sin(hRad);
@@ -292,24 +293,23 @@ public class Drivetrain {
     }
 
     public boolean spinTo(double targetDeg) {
-        updatePose();
-        return spinBy(shortestAngleDifference(poseHeadingDeg, targetDeg), SPIN_TOL_DEG);
+        return spinBy(shortestAngleDifference(readPose()[2], targetDeg), SPIN_TOL_DEG);
     }
 
     public boolean spinBy(double deltaDeg, double tolDeg) {
         final double absD = Math.abs(deltaDeg);
         if (absD < tolDeg) return true;
 
-        updatePose();
-        final double spinStartX = poseX;
-        final double spinStartY = poseY;
+        final double[] start = readPose();
+        final double spinStartX = start[0];
+        final double spinStartY = start[1];
 
         final double sign = Math.signum(deltaDeg);
         final double voltScale = clamp(NOMINAL_VOLTAGE / Math.max(getVoltage(), 1.0), 0.8, 1.4);
         final double wMax = SPIN_VEL_FRACTION / KV_W;
         final double wAcc = wMax / SPIN_ACCEL_TIME;
 
-        double lastH = poseHeadingDeg;
+        double lastH = start[2];
         double turned = 0;
         double w = 0, iW = 0;
 
@@ -322,7 +322,7 @@ public class Drivetrain {
             dtTimer.reset();
             double t = timer.seconds();
 
-            updatePose();
+            final double poseHeadingDeg = readPose()[2];
             double dh = shortestAngleDifference(lastH, poseHeadingDeg);
             turned += dh;
             lastH = poseHeadingDeg;
@@ -367,9 +367,11 @@ public class Drivetrain {
         stop();
 
         if (SPIN_RESTORE_XY) {
-            updatePose();
-            odo.setPosition(new Pose2D(DistanceUnit.INCH, spinStartX, spinStartY,
-                    AngleUnit.DEGREES, poseHeadingDeg));
+            synchronized (this) {
+                updatePose();
+                odo.setPosition(new Pose2D(DistanceUnit.INCH, spinStartX, spinStartY,
+                        AngleUnit.DEGREES, poseHeadingDeg));
+            }
             opMode.sleep(50);
             updatePose();
         }
@@ -411,7 +413,7 @@ public class Drivetrain {
         return 2 * tAcc + (D - 2 * dAcc) / vMax;
     }
 
-    public void updatePose() {
+    public synchronized void updatePose() {
         odo.update();
         Pose2D p = odo.getPosition();
         poseX = p.getX(DistanceUnit.INCH);
@@ -419,9 +421,15 @@ public class Drivetrain {
         poseHeadingDeg = p.getHeading(AngleUnit.DEGREES);
     }
 
-    public double getX() { updatePose(); return poseX; }
-    public double getY() { updatePose(); return poseY; }
-    public double getHeading() { updatePose(); return poseHeadingDeg; }
+    /** 1回の読み取りで得た {X, Y, 向き}。返した後に別スレッドが更新しても変わらない */
+    private synchronized double[] readPose() {
+        updatePose();
+        return new double[]{poseX, poseY, poseHeadingDeg};
+    }
+
+    public synchronized double getX() { updatePose(); return poseX; }
+    public synchronized double getY() { updatePose(); return poseY; }
+    public synchronized double getHeading() { updatePose(); return poseHeadingDeg; }
     public double getVoltage() { return voltageSensor.getVoltage(); }
 
     public void setRobotPower(double f, double l, double t) {

@@ -24,6 +24,7 @@ public class HiveTeleOp extends OpMode {
 
     static final int TURRET_POWER_SIGN = +1;   // RTテストで確認済み
     static final double MANUAL_POWER = 0.35;
+    static final double MANUAL_SLOW_RAD = Math.toRadians(20.0); // 手動のとき、限界の手前20°から減速
     static final double TRIGGER_DEADZONE = 0.15;   // トリガーノイズ対策（MANUAL誤進入防止）
     static final double FORCE_ERR_RAD = Math.toRadians(2.0); // 誤差がこれ超でpower極小なら強制駆動
     static final double FORCE_POWER = 0.30;
@@ -51,11 +52,19 @@ public class HiveTeleOp extends OpMode {
     private boolean red = true;
     private int tile = 0;
     private boolean firing = false;
-    private double shooterTargetRpm = 300.0;
+    private boolean spinning = false;          // X: 弾を送らずに回すだけ
+    private double shooterTargetRpm = 1000.0;  // 本当のRPM。PPR修正前の「300」は計算で約990、「400」は約1310
     private boolean supportReversed = true;
     private boolean turretAuto = false;   // START直後OFF、LBでON
-    private boolean prevRb, prevU, prevD, prevYaw, prevB, prevLb, prevAlliance;
+    private boolean prevRb, prevU, prevD, prevYaw, prevB, prevLb, prevX, prevAlliance;
     private final ElapsedTime dtTimer = new ElapsedTime();
+
+    // シューターの確認表示
+    static final double RPM_MIN = 300.0, RPM_MAX = 1500.0, RPM_STEP = 100.0; // 上下限は Shooter.java と同じ
+    static final double RPM_TOL = 50.0;        // HiveShotSystem.RPM_TOL と同じ
+    private final ElapsedTime steadyTimer = new ElapsedTime();
+    private final ElapsedTime windowTimer = new ElapsedTime();
+    private double winMin, winMax, shownMin = Double.NaN, shownMax = Double.NaN;
 
     @Override
     public void init() {
@@ -80,9 +89,13 @@ public class HiveTeleOp extends OpMode {
 
         odo = hardwareMap.get(GoBildaPinpointDriver.class, "odo");
         odo.setOffsets(POD_X_OFFSET_MM, POD_Y_OFFSET_MM, DistanceUnit.MM);
-        odo.setEncoderResolution(GoBildaPinpointDriver.GoBildaOdometryPods.goBILDA_4_BAR_POD);
-        odo.setEncoderDirections(GoBildaPinpointDriver.EncoderDirection.FORWARD,
-                GoBildaPinpointDriver.EncoderDirection.FORWARD);
+        // 分解能と向きは Drivetrain.java の較正値にそろえる（前へ動くとX+、左へ動くとY+）
+        odo.setEncoderResolution(Drivetrain.ENCODER_TICKS_PER_MM, DistanceUnit.MM);
+        odo.setEncoderDirections(
+                Drivetrain.X_POD_REVERSED ? GoBildaPinpointDriver.EncoderDirection.REVERSED
+                        : GoBildaPinpointDriver.EncoderDirection.FORWARD,
+                Drivetrain.Y_POD_REVERSED ? GoBildaPinpointDriver.EncoderDirection.REVERSED
+                        : GoBildaPinpointDriver.EncoderDirection.FORWARD);
         odo.resetPosAndIMU();
 
         limelight = hardwareMap.get(Limelight3A.class, "limelight");
@@ -108,6 +121,7 @@ public class HiveTeleOp extends OpMode {
 
         telemetry.addData("状態", "準備OK");
         telemetry.addData("手順", "タレット右90°でINIT。A/X/B=タイル, RB=赤青");
+        telemetry.addData("シューター", "START後: X=回すだけ, RB=回す+弾送り, 十字上下=±100RPM");
         telemetry.update();
     }
 
@@ -138,6 +152,9 @@ public class HiveTeleOp extends OpMode {
                 tile == 0 ? C1_H : tile == 1 ? B1_H : D1_H);
         ctrl.reset();
         turretAuto = false;
+        prevX = gamepad1.x; prevRb = gamepad1.right_bumper; // INIT中から押したままでも回り出さない
+        steadyTimer.reset();
+        windowTimer.reset();
         dtTimer.reset();
     }
 
@@ -193,6 +210,9 @@ public class HiveTeleOp extends OpMode {
 
         if (Math.abs(manual) > TRIGGER_DEADZONE) {
             power = clamp(manual, -1, 1) * MANUAL_POWER;
+            // 配線の限界に近づいたら減速する
+            double room = power > 0.0 ? LimelightTurretController.MAX_RAD - angle : angle - LimelightTurretController.MIN_RAD;
+            power *= clamp(room / MANUAL_SLOW_RAD, 0.0, 1.0);
             tMode = "MANUAL";
         } else if (turretAuto) {
             ctrlPower = ctrl.update(angle, dt);
@@ -212,21 +232,36 @@ public class HiveTeleOp extends OpMode {
         boolean inRange = angle >= LimelightTurretController.MIN_RAD
                 && angle <= LimelightTurretController.MAX_RAD;
 
+        // 配線の限界（左40°〜右450°）より外へは、手動でも回さない
+        if ((angle >= LimelightTurretController.MAX_RAD && power > 0.0)
+                || (angle <= LimelightTurretController.MIN_RAD && power < 0.0)) {
+            power = 0.0;
+            tMode += "/LIMIT";
+        }
+
         turret.setPower(TURRET_POWER_SIGN * power);
 
         // ---------- Shooter/Intake/Support ----------
         boolean rb = gamepad1.right_bumper;
         if (rb && !prevRb) firing = !firing;
         prevRb = rb;
+        boolean xBtn = gamepad1.x;
+        if (xBtn && !prevX) spinning = !spinning;
+        prevX = xBtn;
         boolean u = gamepad1.dpad_up, d = gamepad1.dpad_down;
-        if (u && !prevU) shooterTargetRpm = Math.min(1500, shooterTargetRpm + 100);
-        if (d && !prevD) shooterTargetRpm = Math.max(300, shooterTargetRpm - 100);
+        if (u && !prevU) shooterTargetRpm = Math.min(RPM_MAX, shooterTargetRpm + RPM_STEP);
+        if (d && !prevD) shooterTargetRpm = Math.max(RPM_MIN, shooterTargetRpm - RPM_STEP);
         prevU = u; prevD = d;
         boolean b = gamepad1.b;
         if (b && !prevB) { supportReversed = !supportReversed; applySupportDir(); }
         prevB = b;
 
-        if (USE_SHOOTER) { shooter.setTargetRpm(firing ? shooterTargetRpm : 0); shooter.update(); }
+        boolean wheelOn = spinning || firing;
+        if (USE_SHOOTER) {
+            shooter.setTargetRpm(wheelOn ? shooterTargetRpm : 0);
+            shooter.update();
+            updateRpmStats(wheelOn, shooter.getCurrentRpm());
+        }
         if (USE_INTAKE) intakeMotor.setPower(firing ? 1.0 : 0.0);
         if (USE_SUPPORT) supportServo.setPosition(SUPPORT_POS);
 
@@ -256,10 +291,15 @@ public class HiveTeleOp extends OpMode {
                 Math.toDegrees(angle), Math.toDegrees(ctrl.getSetpoint()));
         telemetry.addData("error [deg]", "%.2f", Math.toDegrees(ctrl.getError()));
         telemetry.addData("ctrlPower/finalPower", "%.2f / %.2f", ctrlPower, power);
-        telemetry.addData("rangeOK (-480〜+40)", inRange ? "YES" : "NO");
+        telemetry.addData("rangeOK (-450〜+40)", inRange ? "YES" : "NO");
+        telemetry.addData("X前+ / Y左+ [mm]", "%.0f / %.0f", x, y);
         telemetry.addData("heading [deg]", "%.1f", Math.toDegrees(heading));
-        telemetry.addData("Shooter RPM", "目標%.0f/現在%.0f", shooter.getTargetRpm(), shooter.getCurrentRpm());
-        telemetry.addData("Firing", firing ? "ON" : "OFF");
+        if (USE_SHOOTER) {
+            telemetry.addData("Shooter RPM", "目標%.0f/現在%.0f", shooterTargetRpm, shooter.getCurrentRpm());
+            telemetry.addData("直前1秒の最小/最大", "%.0f / %.0f", shownMin, shownMax);
+            telemetry.addData("±50に入っている秒数", "%.1f", steadyTimer.seconds());
+        }
+        telemetry.addData("回転 / 弾送り", "%s / %s", wheelOn ? "ON" : "OFF", firing ? "ON" : "OFF");
         telemetry.update();
     }
 
@@ -270,6 +310,18 @@ public class HiveTeleOp extends OpMode {
         if (USE_SHOOTER) shooter.setPower(0);
         if (USE_INTAKE) intakeMotor.setPower(0);
         limelight.stop();
+    }
+
+    /** 目標±50に入り続けている秒数と、1秒ごとの最小・最大を記録する */
+    private void updateRpmStats(boolean on, double rpm) {
+        if (!on || Math.abs(rpm - shooterTargetRpm) >= RPM_TOL) steadyTimer.reset();
+        if (windowTimer.seconds() >= 1.0) {
+            shownMin = winMin; shownMax = winMax;
+            winMin = rpm; winMax = rpm;
+            windowTimer.reset();
+        }
+        winMin = Math.min(winMin, rpm);
+        winMax = Math.max(winMax, rpm);
     }
 
     private void applySupportDir() {
